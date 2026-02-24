@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>AMC Dossier Builder</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #1e293b; }
+  select, input, textarea { font-family: inherit; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+const DOSSIER_CATS = ["Policy Update","Member Spotlight","Event Announcement","Committee News","Financial Report","Advocacy","Education","Research","General","Other"];
+const CAT_COLORS = {
+  "Policy Update":      { bg:"#dbeafe", text:"#1d4ed8", border:"#93c5fd" },
+  "Member Spotlight":   { bg:"#ede9fe", text:"#6d28d9", border:"#c4b5fd" },
+  "Event Announcement": { bg:"#fef3c7", text:"#b45309", border:"#fcd34d" },
+  "Committee News":     { bg:"#d1fae5", text:"#065f46", border:"#6ee7b7" },
+  "Financial Report":   { bg:"#fee2e2", text:"#b91c1c", border:"#fca5a5" },
+  "Advocacy":           { bg:"#ffedd5", text:"#c2410c", border:"#fdba74" },
+  "Education":          { bg:"#cffafe", text:"#0e7490", border:"#67e8f9" },
+  "Research":           { bg:"#ecfccb", text:"#3f6212", border:"#bef264" },
+  "General":            { bg:"#f3f4f6", text:"#374151", border:"#d1d5db" },
+  "Other":              { bg:"#f9fafb", text:"#6b7280", border:"#e5e7eb" },
+};
+const P2_STATES = [
+  { value:"",                       label:"— Any status —" },
+  { value:"resolved",               label:"✅ Resolved",                color:"#98B06F" },
+  { value:"unresolved-tos",         label:"🔵 Unresolved: T&S",        color:"#3891A6" },
+  { value:"unresolved-legal",       label:"🔴 Unresolved: Legal",       color:"#e00" },
+  { value:"unresolved-consigliere", label:"⚫ Unresolved: Consigliere", color:"#2F323A" },
+  { value:"unresolved-tumblr",      label:"🟣 Unresolved: Tumblr",      color:"#990099" },
+  { value:"holding-tos",            label:"🟠 Holding: T&S",            color:"#cc6600" },
+  { value:"holding-legal",          label:"🟡 Holding: Legal",          color:"#FFA44A" },
+];
+
+const OAUTH_URL   = "https://public-api.wordpress.com/oauth2/authorize";
+const REDIRECT_URI = window.location.href.split("?")[0].split("#")[0];
+
+function autoCategory(text) {
+  const t = (text||"").toLowerCase();
+  if (/policy|regulation|rule|guideline|compliance/.test(t)) return "Policy Update";
+  if (/member|spotlight|welcome|congratulat/.test(t))        return "Member Spotlight";
+  if (/event|conference|webinar|meeting|summit|register/.test(t)) return "Event Announcement";
+  if (/committee|board|council|vote|elected/.test(t))        return "Committee News";
+  if (/budget|financial|revenue|expense|fund|grant/.test(t)) return "Financial Report";
+  if (/advocate|advocacy|lobby|legislat|congress|senator/.test(t)) return "Advocacy";
+  if (/education|training|course|certif|learn|workshop/.test(t))   return "Education";
+  if (/research|study|survey|data|report|findings|publish/.test(t)) return "Research";
+  return "General";
+}
+function stripHtml(html) {
+  const d = document.createElement("div"); d.innerHTML = html||"";
+  return d.innerText || d.textContent || "";
+}
+function fmtDate(str) {
+  try { return new Date(str).toLocaleDateString("en-US",{month:"2-digit",day:"2-digit",year:"numeric"}); }
+  catch { return str; }
+}
+function extractP2State(tags) {
+  if (!tags||!Array.isArray(tags)) return "";
+  const st = tags.find(t=>(t.slug||t.name||"").startsWith("p2_resolved-"));
+  if (!st) return "";
+  const raw = (st.slug||st.name).replace("p2_resolved-","");
+  return {resolved:"resolved",unresolved:"unresolved-tos",holding:"holding-tos"}[raw]||raw;
+}
+
+const S = {
+  app:  {fontFamily:"system-ui,sans-serif",minHeight:"100vh",background:"#f8fafc",color:"#1e293b"},
+  hdr:  {background:"linear-gradient(135deg,#1e3a8a,#2563eb)",color:"#fff",padding:"16px 28px",display:"flex",alignItems:"center",justifyContent:"space-between"},
+  tabs: {display:"flex",background:"#fff",borderBottom:"2px solid #e2e8f0"},
+  tab:  a=>({padding:"11px 22px",border:"none",background:"none",fontWeight:700,fontSize:13,cursor:"pointer",color:a?"#2563eb":"#64748b",borderBottom:a?"2px solid #2563eb":"2px solid transparent",marginBottom:-2}),
+  body: {maxWidth:1080,margin:"0 auto",padding:"22px 20px"},
+  card: {background:"#fff",borderRadius:12,border:"1px solid #e2e8f0",padding:20,marginBottom:14},
+  lbl:  {fontSize:11,fontWeight:700,color:"#64748b",textTransform:"uppercase",letterSpacing:.5,display:"block",marginBottom:5},
+  inp:  {width:"100%",padding:"9px 12px",border:"1px solid #e2e8f0",borderRadius:8,fontSize:13,color:"#1e293b",background:"#fff",boxSizing:"border-box"},
+  btn:  v=>{const V={primary:{background:"#2563eb",color:"#fff"},secondary:{background:"#f1f5f9",color:"#475569",border:"1px solid #e2e8f0"},danger:{background:"#fee2e2",color:"#b91c1c",border:"1px solid #fca5a5"},green:{background:"#16a34a",color:"#fff"},ghost:{background:"none",color:"#64748b",border:"1px solid #e2e8f0"}};return{padding:"9px 18px",borderRadius:8,border:"none",fontWeight:700,fontSize:13,cursor:"pointer",...V[v]};},
+  row:  {display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"},
+};
+
+function CatBadge({cat}){
+  const c=CAT_COLORS[cat]||CAT_COLORS["Other"];
+  return <span style={{background:c.bg,color:c.text,border:`1px solid ${c.border}`,borderRadius:20,padding:"2px 10px",fontSize:11,fontWeight:700,whiteSpace:"nowrap"}}>{cat}</span>;
+}
+function StateBadge({state}){
+  const s=P2_STATES.find(x=>x.value===state);
+  if(!s||!s.color) return null;
+  return <span style={{background:s.color+"22",color:s.color,border:`1px solid ${s.color}55`,borderRadius:20,padding:"2px 10px",fontSize:11,fontWeight:700,whiteSpace:"nowrap"}}>{s.label}</span>;
+}
+
+function App(){
+  const now=new Date();
+  const [clientId,setClientId]   = useState(()=>sessionStorage.getItem("amc_cid")||"");
+  const [siteUrl,setSiteUrl]     = useState(()=>sessionStorage.getItem("amc_url")||"");
+  const [token,setToken]         = useState(()=>sessionStorage.getItem("amc_tok")||"");
+  const [siteId,setSiteId]       = useState(()=>sessionStorage.getItem("amc_sid")||"");
+  const [userInfo,setUserInfo]   = useState(null);
+  const [connected,setConnected] = useState(false);
+  const [tab,setTab]             = useState("connect");
+  const [posts,setPosts]         = useState([]);
+  const [month,setMonth]         = useState(now.getMonth());
+  const [year,setYear]           = useState(now.getFullYear());
+  const [loading,setLoading]     = useState(false);
+  const [loadMsg,setLoadMsg]     = useState("");
+  const [error,setError]         = useState("");
+  const [search,setSearch]       = useState("");
+  const [filterCat,setFilterCat] = useState("All");
+  const [filterState,setFilterState] = useState("");
+  const [editingId,setEditingId] = useState(null);
+  const [editBuf,setEditBuf]     = useState({});
+  const [docTitle,setDocTitle]   = useState("AMC Monthly Dossier");
+  const [exportMsg,setExportMsg] = useState("");
+  const [nextId,setNextId]       = useState(1);
+
+  // Handle OAuth token in URL hash
+  useEffect(()=>{
+    const hash=window.location.hash;
+    if(hash.includes("access_token")){
+      const p=new URLSearchParams(hash.replace("#",""));
+      const t=p.get("access_token");
+      if(t){
+        window.history.replaceState({},"",window.location.pathname);
+        sessionStorage.setItem("amc_tok",t);
+        setToken(t);
+        const url=sessionStorage.getItem("amc_url")||"";
+        setSiteUrl(url);
+        resolveSite(t,url);
+      }
+    } else if(sessionStorage.getItem("amc_tok")&&sessionStorage.getItem("amc_sid")){
+      fetchUser(sessionStorage.getItem("amc_tok"));
+      setConnected(true);
+      setTab("fetch");
+    }
+  },[]);
+
+  const fetchUser=async t=>{
+    try{
+      const r=await fetch("https://public-api.wordpress.com/rest/v1/me",{headers:{Authorization:`Bearer ${t}`}});
+      const d=await r.json(); setUserInfo(d);
+    }catch{}
+  };
+
+  const resolveSite=async(t,url)=>{
+    setLoading(true); setLoadMsg("Connecting to site…"); setError("");
+    try{
+      const domain=(url||"").replace(/^https?:\/\//,"").replace(/\/$/,"");
+      const r=await fetch(`https://public-api.wordpress.com/rest/v1.1/sites/${encodeURIComponent(domain)}`,{headers:{Authorization:`Bearer ${t}`}});
+      const d=await r.json();
+      if(d.ID){
+        sessionStorage.setItem("amc_sid",d.ID);
+        setSiteId(String(d.ID));
+        await fetchUser(t);
+        setConnected(true); setTab("fetch"); setError("");
+      } else {
+        setError("Couldn't find site: "+(d.message||"check your P2 URL"));
+      }
+    }catch(e){setError("Error: "+e.message);}
+    setLoading(false); setLoadMsg("");
+  };
+
+  const handleConnect=()=>{
+    if(!clientId.trim()){setError("Enter your Client ID first.");return;}
+    if(!siteUrl.trim()){setError("Enter your P2 site URL first.");return;}
+    sessionStorage.setItem("amc_cid",clientId.trim());
+    sessionStorage.setItem("amc_url",siteUrl.trim().replace(/\/$/,""));
+    const p=new URLSearchParams({client_id:clientId.trim(),redirect_uri:REDIRECT_URI,response_type:"token",scope:"global"});
+    window.location.href=`${OAUTH_URL}?${p}`;
+  };
+
+  const disconnect=()=>{
+    ["amc_tok","amc_sid","amc_cid","amc_url"].forEach(k=>sessionStorage.removeItem(k));
+    setToken(""); setSiteId(""); setUserInfo(null); setConnected(false);
+    setPosts([]); setTab("connect");
+  };
+
+  const fetchPosts=async()=>{
+    if(!token||!siteId){setError("Not connected.");return;}
+    setLoading(true); setError(""); setPosts([]);
+    const after=new Date(year,month,1).toISOString();
+    const before=new Date(year,month+1,0,23,59,59).toISOString();
+    setLoadMsg(`Fetching ${MONTHS[month]} ${year} posts…`);
+    try{
+      let page=1,all=[],more=true;
+      while(more){
+        const p=new URLSearchParams({after,before,per_page:100,page,status:"publish",_fields:"id,date,title,excerpt,content,author,tags"});
+        const r=await fetch(`https://public-api.wordpress.com/wp/v2/sites/${siteId}/posts?${p}`,{headers:{Authorization:`Bearer ${token}`}});
+        if(!r.ok) throw new Error(`API ${r.status}`);
+        const d=await r.json();
+        if(!Array.isArray(d)||!d.length){more=false;break;}
+        all=[...all,...d]; setLoadMsg(`Fetched ${all.length} posts…`);
+        if(d.length<100) more=false; else page++;
+      }
+      // Resolve tags
+      setLoadMsg("Resolving tags…");
+      const tagIds=[...new Set(all.flatMap(p=>p.tags||[]))];
+      let tagMap={};
+      if(tagIds.length){
+        const tr=await fetch(`https://public-api.wordpress.com/wp/v2/sites/${siteId}/tags?include=${tagIds.join(",")}&per_page=100`,{headers:{Authorization:`Bearer ${token}`}});
+        if(tr.ok)(await tr.json()).forEach(t=>{tagMap[t.id]=t;});
+      }
+      let id=nextId;
+      const mapped=all.map(p=>{
+        const postTags=(p.tags||[]).map(tid=>tagMap[tid]).filter(Boolean);
+        const p2State=extractP2State(postTags);
+        const content=stripHtml(p.excerpt?.rendered||p.content?.rendered||"");
+        const title=stripHtml(p.title?.rendered||"");
+        return{id:id++,wpId:p.id,date:fmtDate(p.date),title,content:content||title,author:"",p2State,dossierCat:autoCategory(title+" "+content),tags:postTags.filter(t=>!t.slug?.startsWith("p2_resolved")).map(t=>t.name).join(", "),notes:"",selected:true};
+      });
+      setNextId(id); setPosts(mapped); setTab("review"); setLoadMsg("");
+    }catch(e){setError("Fetch failed: "+e.message);}
+    setLoading(false);
+  };
+
+  const toggleSelect=id=>setPosts(ps=>ps.map(p=>p.id===id?{...p,selected:!p.selected}:p));
+  const toggleAll=v=>setPosts(ps=>ps.map(p=>({...p,selected:v})));
+  const deletePost=id=>setPosts(ps=>ps.filter(p=>p.id!==id));
+  const startEdit=post=>{setEditingId(post.id);setEditBuf({...post});};
+  const saveEdit=()=>{setPosts(ps=>ps.map(p=>p.id===editingId?{...editBuf}:p));setEditingId(null);};
+
+  const selected=posts.filter(p=>p.selected);
+  const catCounts={};
+  selected.forEach(p=>{catCounts[p.dossierCat]=(catCounts[p.dossierCat]||0)+1;});
+  const filtered=posts.filter(p=>{
+    const mc=filterCat==="All"||p.dossierCat===filterCat;
+    const ms=!filterState||p.p2State===filterState;
+    const mq=!search||p.content.toLowerCase().includes(search.toLowerCase())||p.title.toLowerCase().includes(search.toLowerCase());
+    return mc&&ms&&mq;
+  });
+
+  const generateDoc=()=>{
+    const sel=posts.filter(p=>p.selected);
+    let doc=`${docTitle}\n${MONTHS[month]} ${year} — AMC Activity Dossier\nGenerated: ${new Date().toLocaleDateString()}\n\n`;
+    doc+=`SUMMARY\nTotal fetched: ${posts.length} | Selected: ${sel.length}\n\n`;
+    const byCat={};
+    sel.forEach(p=>{if(!byCat[p.dossierCat])byCat[p.dossierCat]=[];byCat[p.dossierCat].push(p);});
+    Object.entries(byCat).forEach(([cat,ps])=>{
+      doc+=`${"═".repeat(38)}\n${cat.toUpperCase()} (${ps.length})\n${"═".repeat(38)}\n\n`;
+      ps.forEach(p=>{
+        const sl=P2_STATES.find(s=>s.value===p.p2State)?.label;
+        doc+=`📅 ${p.date}${p.author?`  ·  ${p.author}`:""}${sl?`  ·  ${sl}`:""}\n`;
+        if(p.title&&p.title!==p.content)doc+=`${p.title}\n`;
+        doc+=`${p.content}\n`;
+        if(p.tags)doc+=`Tags: ${p.tags}\n`;
+        if(p.notes)doc+=`Notes: ${p.notes}\n`;
+        doc+="\n";
+      });
+    });
+    return doc;
+  };
+
+  const showMsg=m=>{setExportMsg(m);setTimeout(()=>setExportMsg(""),5000);};
+  const handleDownload=()=>{
+    const b=new Blob([generateDoc()],{type:"text/plain"});
+    const a=document.createElement("a");a.href=URL.createObjectURL(b);
+    a.download=`AMC_Dossier_${MONTHS[month]}_${year}.txt`;a.click();
+    showMsg("✅ Downloaded!");
+  };
+  const handleGDocs=()=>{
+    navigator.clipboard.writeText(generateDoc()).then(()=>{
+      window.open("https://docs.google.com/document/create","_blank");
+      showMsg("✅ Copied! Paste into your new Google Doc with Ctrl+V / Cmd+V");
+    }).catch(()=>showMsg("❌ Clipboard denied — try Download instead."));
+  };
+
+  const tabs=connected
+    ?[["fetch","📥 Fetch"],["review",`📊 Review${posts.length?` (${posts.length})`:""}`],["export","🚀 Export"]]
+    :[["connect","🔌 Connect"]];
+
+  return(
+    <div style={S.app}>
+      <div style={S.hdr}>
+        <div style={{display:"flex",alignItems:"center",gap:12}}>
+          <span style={{fontSize:26}}>📋</span>
+          <div>
+            <div style={{fontWeight:800,fontSize:17}}>AMC Dossier Builder</div>
+            <div style={{fontSize:11,color:"#93c5fd",marginTop:1}}>P2 / o2 · Auto-collect &amp; Export</div>
+          </div>
+        </div>
+        {userInfo&&(
+          <div style={{display:"flex",alignItems:"center",gap:8}}>
+            {userInfo.avatar_URL&&<img src={userInfo.avatar_URL} alt="" style={{width:28,height:28,borderRadius:"50%",border:"2px solid rgba(255,255,255,.4)"}}/>}
+            <span style={{fontSize:12,color:"#bfdbfe"}}>{userInfo.display_name||userInfo.username}</span>
+            <button onClick={disconnect} style={{...S.btn("ghost"),fontSize:11,padding:"4px 10px",color:"#fca5a5",border:"1px solid #fca5a5"}}>Disconnect</button>
+          </div>
+        )}
+      </div>
+
+      <div style={S.tabs}>
+        {tabs.map(([id,label])=>(
+          <button key={id} style={S.tab(tab===id)} onClick={()=>setTab(id)}>{label}</button>
+        ))}
+      </div>
+
+      <div style={S.body}>
+
+        {tab==="connect"&&(
+          <div style={{maxWidth:520,margin:"0 auto"}}>
+            <div style={{...S.card,background:"linear-gradient(135deg,#eff6ff,#f0fdf4)",border:"1px solid #bfdbfe",textAlign:"center",padding:28,marginBottom:20}}>
+              <div style={{fontSize:40,marginBottom:12}}>🔐</div>
+              <h2 style={{fontWeight:800,fontSize:18,marginBottom:8}}>Connect to your P2 site</h2>
+              <p style={{fontSize:13,color:"#475569",lineHeight:1.6}}>Sign in with WordPress.com to automatically fetch and organize posts from your private P2 site.</p>
+            </div>
+            <div style={S.card}>
+              <div style={{marginBottom:14}}>
+                <span style={S.lbl}>Your P2 Site URL</span>
+                <input style={S.inp} value={siteUrl} onChange={e=>setSiteUrl(e.target.value)} placeholder="https://yourteam.wordpress.com"/>
+              </div>
+              <div style={{marginBottom:16}}>
+                <span style={S.lbl}>WordPress.com App Client ID</span>
+                <input style={S.inp} value={clientId} onChange={e=>setClientId(e.target.value)} placeholder="123456"/>
+                <p style={{fontSize:11,color:"#94a3b8",marginTop:5}}>
+                  Get this free at <a href="https://developer.wordpress.com/apps/" target="_blank" rel="noreferrer" style={{color:"#2563eb"}}>developer.wordpress.com/apps</a> — set Redirect URL to <code style={{background:"#f1f5f9",padding:"1px 5px",borderRadius:3,fontSize:10}}>{REDIRECT_URI}</code>
+                </p>
+              </div>
+              <button onClick={handleConnect} style={{...S.btn("primary"),width:"100%",padding:"12px",fontSize:15}}>🔐 Sign in with WordPress.com</button>
+            </div>
+            {error&&<div style={{background:"#fee2e2",border:"1px solid #fca5a5",borderRadius:10,padding:"12px 16px",color:"#b91c1c",fontSize:13,marginTop:12}}>{error}</div>}
+            {loading&&<div style={{textAlign:"center",padding:20,color:"#64748b",fontSize:13}}>⏳ {loadMsg}</div>}
+          </div>
+        )}
+
+        {tab==="fetch"&&(
+          <div style={{maxWidth:520,margin:"0 auto"}}>
+            <div style={{...S.card,textAlign:"center",padding:28}}>
+              <div style={{fontSize:36,marginBottom:10}}>📅</div>
+              <h2 style={{fontWeight:800,fontSize:17,marginBottom:6}}>Fetch Posts from P2</h2>
+              <p style={{fontSize:13,color:"#64748b",marginBottom:22}}>Pick a month and we'll pull all posts automatically.</p>
+              <div style={{display:"flex",gap:12,marginBottom:20,justifyContent:"center"}}>
+                <div style={{textAlign:"left"}}>
+                  <span style={S.lbl}>Month</span>
+                  <select style={{...S.inp,width:160}} value={month} onChange={e=>setMonth(+e.target.value)}>
+                    {MONTHS.map((m,i)=><option key={m} value={i}>{m}</option>)}
+                  </select>
+                </div>
+                <div style={{textAlign:"left"}}>
+                  <span style={S.lbl}>Year</span>
+                  <select style={{...S.inp,width:100}} value={year} onChange={e=>setYear(+e.target.value)}>
+                    {[2023,2024,2025,2026].map(y=><option key={y} value={y}>{y}</option>)}
+                  </select>
+                </div>
+              </div>
+              <button onClick={fetchPosts} disabled={loading} style={{...S.btn("primary"),padding:"13px 36px",fontSize:15,opacity:loading?.6:1}}>
+                {loading?`⏳ ${loadMsg}`:`🔄 Fetch ${MONTHS[month]} ${year} Posts`}
+              </button>
+              {error&&<div style={{background:"#fee2e2",border:"1px solid #fca5a5",borderRadius:10,padding:"12px 16px",color:"#b91c1c",fontSize:13,marginTop:16,textAlign:"left"}}>{error}</div>}
+              {posts.length>0&&(
+                <div style={{marginTop:16,background:"#f0fdf4",border:"1px solid #86efac",borderRadius:10,padding:"12px 16px",color:"#15803d",fontSize:13}}>
+                  ✅ {posts.length} posts loaded — <button onClick={()=>setTab("review")} style={{background:"none",border:"none",color:"#15803d",fontWeight:700,cursor:"pointer",textDecoration:"underline"}}>Review them →</button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab==="review"&&(
+          <div>
+            {posts.length>0&&(
+              <div style={{display:"flex",gap:12,marginBottom:16,flexWrap:"wrap"}}>
+                {[["Total",posts.length,"#2563eb"],["Selected",selected.length,"#10b981"]].map(([l,v,c])=>(
+                  <div key={l} style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:"12px 20px",flex:1,minWidth:80}}>
+                    <div style={{fontSize:24,fontWeight:800,color:c}}>{v}</div>
+                    <div style={{fontSize:11,color:"#94a3b8",marginTop:2,fontWeight:600}}>{l.toUpperCase()}</div>
+                  </div>
+                ))}
+                <div style={{background:"#fff",border:"1px solid #e2e8f0",borderRadius:10,padding:"12px 16px",flex:3}}>
+                  <div style={{fontSize:11,color:"#94a3b8",fontWeight:600,marginBottom:6}}>BY CATEGORY</div>
+                  <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+                    {Object.entries(catCounts).map(([c])=><CatBadge key={c} cat={c}/>)}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div style={{...S.card,padding:"12px 16px",marginBottom:10}}>
+              <div style={S.row}>
+                <input value={search} onChange={e=>setSearch(e.target.value)} placeholder="🔍 Search…" style={{...S.inp,flex:2}}/>
+                <select value={filterCat} onChange={e=>setFilterCat(e.target.value)} style={{...S.inp,flex:1}}>
+                  <option value="All">All Categories</option>
+                  {DOSSIER_CATS.map(c=><option key={c} value={c}>{c}</option>)}
+                </select>
+                <select value={filterState} onChange={e=>setFilterState(e.target.value)} style={{...S.inp,flex:1}}>
+                  {P2_STATES.map(s=><option key={s.value} value={s.value}>{s.label}</option>)}
+                </select>
+              </div>
+            </div>
+            <div style={{...S.row,marginBottom:12}}>
+              <button style={S.btn("ghost")} onClick={()=>toggleAll(true)}>✅ Select All</button>
+              <button style={S.btn("ghost")} onClick={()=>toggleAll(false)}>⬜ Clear All</button>
+              <span style={{marginLeft:"auto",fontSize:12,color:"#94a3b8"}}>{filtered.length} of {posts.length} shown</span>
+            </div>
+            {filtered.length===0
+              ?<div style={{...S.card,textAlign:"center",padding:48,color:"#94a3b8"}}>{posts.length===0?"No posts yet — go to Fetch tab.":"No posts match your filters."}</div>
+              :filtered.map(post=>{
+                const isEditing=editingId===post.id;
+                return(
+                  <div key={post.id} style={{...S.card,padding:"13px 16px",marginBottom:10,borderLeft:post.selected?"3px solid #2563eb":"3px solid #e2e8f0",opacity:post.selected?1:.5}}>
+                    {isEditing?(
+                      <div>
+                        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
+                          <div><span style={S.lbl}>Date</span><input style={S.inp} value={editBuf.date} onChange={e=>setEditBuf({...editBuf,date:e.target.value})}/></div>
+                          <div><span style={S.lbl}>Author</span><input style={S.inp} value={editBuf.author} onChange={e=>setEditBuf({...editBuf,author:e.target.value})}/></div>
+                        </div>
+                        <div style={{marginBottom:10}}><span style={S.lbl}>Title</span><input style={S.inp} value={editBuf.title} onChange={e=>setEditBuf({...editBuf,title:e.target.value})}/></div>
+                        <div style={{marginBottom:10}}><span style={S.lbl}>Content</span><textarea style={{...S.inp,minHeight:70,resize:"vertical"}} value={editBuf.content} onChange={e=>setEditBuf({...editBuf,content:e.target.value})}/></div>
+                        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10,marginBottom:10}}>
+                          <div><span style={S.lbl}>Category</span><select style={S.inp} value={editBuf.dossierCat} onChange={e=>setEditBuf({...editBuf,dossierCat:e.target.value})}>{DOSSIER_CATS.map(c=><option key={c}>{c}</option>)}</select></div>
+                          <div><span style={S.lbl}>P2 Status</span><select style={S.inp} value={editBuf.p2State} onChange={e=>setEditBuf({...editBuf,p2State:e.target.value})}>{P2_STATES.map(s=><option key={s.value} value={s.value}>{s.label}</option>)}</select></div>
+                          <div><span style={S.lbl}>Tags</span><input style={S.inp} value={editBuf.tags} onChange={e=>setEditBuf({...editBuf,tags:e.target.value})} placeholder="tag1, tag2"/></div>
+                        </div>
+                        <div style={{marginBottom:12}}><span style={S.lbl}>Notes</span><input style={S.inp} value={editBuf.notes} onChange={e=>setEditBuf({...editBuf,notes:e.target.value})} placeholder="Internal notes…"/></div>
+                        <div style={S.row}><button style={S.btn("primary")} onClick={saveEdit}>Save</button><button style={S.btn("secondary")} onClick={()=>setEditingId(null)}>Cancel</button></div>
+                      </div>
+                    ):(
+                      <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
+                        <input type="checkbox" checked={post.selected} onChange={()=>toggleSelect(post.id)} style={{marginTop:3,accentColor:"#2563eb",flexShrink:0,width:15,height:15,cursor:"pointer"}}/>
+                        <div style={{flex:1,minWidth:0}}>
+                          <div style={{display:"flex",gap:7,flexWrap:"wrap",alignItems:"center",marginBottom:5}}>
+                            <span style={{fontSize:12,color:"#64748b",fontWeight:600}}>{post.date}</span>
+                            {post.author&&<span style={{fontSize:12,color:"#94a3b8"}}>· {post.author}</span>}
+                            <CatBadge cat={post.dossierCat}/>
+                            <StateBadge state={post.p2State}/>
+                            {post.tags&&<span style={{fontSize:11,color:"#94a3b8"}}>🏷 {post.tags}</span>}
+                          </div>
+                          {post.title&&post.title!==post.content&&<div style={{fontWeight:600,fontSize:13,marginBottom:3}}>{post.title}</div>}
+                          <div style={{fontSize:13,color:"#334155",lineHeight:1.6}}>{post.content.slice(0,200)}{post.content.length>200?"…":""}</div>
+                          {post.notes&&<div style={{fontSize:12,color:"#64748b",marginTop:5,fontStyle:"italic"}}>📝 {post.notes}</div>}
+                        </div>
+                        <div style={{display:"flex",gap:6,flexShrink:0}}>
+                          <button style={S.btn("ghost")} onClick={()=>startEdit(post)}>✏️</button>
+                          <button style={S.btn("danger")} onClick={()=>deletePost(post.id)}>🗑</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            }
+          </div>
+        )}
+
+        {tab==="export"&&(
+          <div>
+            <div style={S.card}>
+              <span style={S.lbl}>Document Settings</span>
+              <div style={{display:"grid",gridTemplateColumns:"2fr 1fr 1fr",gap:12}}>
+                <div><span style={{...S.lbl,marginBottom:4}}>Title</span><input style={S.inp} value={docTitle} onChange={e=>setDocTitle(e.target.value)}/></div>
+                <div><span style={{...S.lbl,marginBottom:4}}>Month</span><select style={S.inp} value={month} onChange={e=>setMonth(+e.target.value)}>{MONTHS.map((m,i)=><option key={m} value={i}>{m}</option>)}</select></div>
+                <div><span style={{...S.lbl,marginBottom:4}}>Year</span><select style={S.inp} value={year} onChange={e=>setYear(+e.target.value)}>{[2023,2024,2025,2026].map(y=><option key={y} value={y}>{y}</option>)}</select></div>
+              </div>
+            </div>
+            <div style={S.card}>
+              <span style={S.lbl}>Summary — {selected.length} posts selected</span>
+              {selected.length===0
+                ?<p style={{color:"#94a3b8",fontSize:13}}>No posts selected. Go to Review tab first.</p>
+                :<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(170px,1fr))",gap:10,marginTop:10}}>
+                  {Object.entries(catCounts).map(([cat,n])=>{const c=CAT_COLORS[cat]||CAT_COLORS["Other"];return(
+                    <div key={cat} style={{background:c.bg,border:`1px solid ${c.border}`,borderRadius:8,padding:"10px 14px"}}>
+                      <div style={{color:c.text,fontWeight:700,fontSize:13}}>{cat}</div>
+                      <div style={{color:c.text,opacity:.7,fontSize:12,marginTop:2}}>{n} post{n!==1?"s":""}</div>
+                    </div>
+                  );})}
+                </div>
+              }
+            </div>
+            <div style={S.card}>
+              <span style={S.lbl}>Preview</span>
+              <pre style={{background:"#f8fafc",border:"1px solid #e2e8f0",borderRadius:8,padding:14,fontSize:11,lineHeight:1.7,maxHeight:240,overflow:"auto",whiteSpace:"pre-wrap",wordBreak:"break-word",color:"#475569",fontFamily:"monospace"}}>{generateDoc()}</pre>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}>
+              <button onClick={handleDownload} style={{...S.btn("primary"),padding:"16px",fontSize:14,borderRadius:12,textAlign:"center"}}>
+                💾 Download .TXT<div style={{fontSize:11,fontWeight:400,opacity:.8,marginTop:4}}>Save to your computer</div>
+              </button>
+              <button onClick={handleGDocs} style={{...S.btn("green"),padding:"16px",fontSize:14,borderRadius:12,textAlign:"center"}}>
+                📄 Open in Google Docs<div style={{fontSize:11,fontWeight:400,opacity:.8,marginTop:4}}>Copies to clipboard → paste in new doc</div>
+              </button>
+            </div>
+            {exportMsg&&<div style={{marginTop:14,background:"#f0fdf4",border:"1px solid #86efac",borderRadius:10,padding:"12px 16px",color:"#15803d",fontWeight:600,fontSize:13}}>{exportMsg}</div>}
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
